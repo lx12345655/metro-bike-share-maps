@@ -374,6 +374,207 @@ radius = max(4, min(13, 4 + total_activity ** 0.5 / 8))
 
 ---
 
+### 6.4 从站点数据到交互式 HTML 地图：Folium 的实现
+
+本项目使用 **Python + Folium** 制作交互地图。Folium 会把地图、站点标记、提示框和图层控制等内容组织成一个 HTML 文件；浏览器打开 HTML 后，就能进行缩放、拖动、切换图层和点击站点等操作。
+
+可以把地图制作理解为四步：
+
+1. **准备位置数据：** 每个站点至少要有站点编号、纬度和经度。
+2. **准备展示指标：** 聚类地图需要聚类标签；综合地图需要各站点在各时段的出发次数、到达次数和净流出。
+3. **把数据画到地图上：** 用 CircleMarker 在经纬度位置绘制圆点，并设置颜色、半径、提示信息和弹窗。
+4. **保存网页：** 用 `m.save(...)` 生成 HTML 文件，再通过浏览器或 GitHub Pages 展示。
+
+#### A. 四张聚类地图：用颜色区分聚类类别
+
+下面是项目中聚类地图的核心逻辑。出发侧和到达侧分别传入站点表；`method` 决定读取 K-Means 还是 DBSCAN 的聚类标签。
+
+~~~python
+import folium
+import math
+
+def map_clusters(result, method, file):
+    # 取出已经完成聚类的站点表
+    st = result["station_table"]
+
+    # 决定使用哪一列作为地图颜色分类依据
+    col = "kmeans_cluster" if method == "kmeans" else "dbscan_cluster"
+
+    # 用站点坐标的平均值作为地图初始中心
+    center = [float(st.lat.mean()), float(st.lon.mean())]
+
+    # 创建地图；tiles=None 表示先不自动添加底图
+    m = folium.Map(location=center, zoom_start=11, tiles=None)
+
+    # 添加街道底图图层，便于观察站点周边地理环境
+    folium.TileLayer(
+        "OpenStreetMap",
+        name="OpenStreetMap",
+        control=True
+    ).add_to(m)
+
+    # 为不同聚类类别准备颜色
+    palette = [
+        "#2563eb", "#dc2626", "#059669", "#7c3aed",
+        "#d97706", "#0891b2", "#be185d", "#4d7c0f"
+    ]
+
+    # 一行站点数据对应地图上的一个圆点
+    for _, row in st.iterrows():
+        label = int(row[col])
+
+        # DBSCAN 的 -1 是噪声站点，使用灰色；其他类别按编号取色
+        color = "#9ca3af" if label == -1 else palette[label % len(palette)]
+
+        folium.CircleMarker(
+            location=[row.lat, row.lon],       # 圆点的纬度、经度
+            radius=max(3, min(10, 2 + math.sqrt(row.trips) / 8)),
+            color=color,
+            fill=True,
+            fill_color=color,
+            fill_opacity=0.78,
+            popup=f"站点 {row.iloc[0]}｜行程数 {int(row.trips)}｜类别 {label}"
+        ).add_to(m)
+
+    # 允许使用者切换底图图层
+    folium.LayerControl(collapsed=False).add_to(m)
+
+    # 保存成可以用浏览器打开的 HTML 文件
+    m.save(file)
+~~~
+
+**这段代码要看懂的地方：**
+
+| 代码或变量 | 通俗解释 |
+|---|---|
+| `folium.Map()` | 创建一张地图 |
+| `location=[row.lat, row.lon]` | 决定站点圆点画在哪里 |
+| `kmeans_cluster` | K-Means 给站点分配的类别编号 |
+| `dbscan_cluster` | DBSCAN 给站点分配的类别编号，-1 表示噪声点 |
+| `color` | 根据类别编号决定圆点颜色 |
+| `radius` | 根据站点行程量调整圆点大小 |
+| `popup` | 点击圆点后显示的信息 |
+| `m.save(file)` | 把地图保存为 HTML 文件 |
+
+> 注：上面是用于课堂理解的简化示例，保留了项目聚类地图的核心绘制逻辑。实际地图还可以配置不同底图、图例和更多站点信息。
+
+#### B. 综合交互地图：按时段切换站点流量
+
+综合地图比聚类地图多了一层“时段图层”。例如早高峰、日间、晚高峰和其他时段分别生成一个图层，使用者可以在地图右上角勾选或取消图层，观察不同时间段的站点流量差异。
+
+~~~python
+import folium
+import math
+
+# geo 保存站点编号及其经纬度
+# station_period 保存每个站点、每个时段的出发量和到达量
+dispatch_map = folium.Map(
+    location=[float(geo.lat.mean()), float(geo.lon.mean())],
+    zoom_start=11,
+    tiles=None
+)
+
+# 发布版使用 OpenStreetMap 作为基础地图
+folium.TileLayer(
+    "OpenStreetMap",
+    name="OpenStreetMap",
+    control=True
+).add_to(dispatch_map)
+
+# 每个时段单独建立一个可开关的图层
+for period in order:
+    layer = folium.FeatureGroup(
+        name=period,
+        show=(period == "早高峰 07:00-09:59")
+    )
+
+    # 把该时段的流量统计与站点经纬度按站点编号合并
+    part = station_period[station_period.period == period].merge(
+        geo, on="station", how="inner"
+    )
+
+    for _, row in part.iterrows():
+        net = int(row.net_outflow)
+        total = int(row.departures + row.arrivals)
+
+        # 净流出为正：红色；净流入为负：蓝色；相等：灰色
+        color = (
+            "#dc2626" if net > 0
+            else "#2563eb" if net < 0
+            else "#64748b"
+        )
+
+        # 鼠标提示和点击弹窗分别展示站点流量信息
+        tooltip = (
+            f"{row.station}｜出发 {int(row.departures)}"
+            f"｜到达 {int(row.arrivals)}｜净流出 {net:+d}"
+        )
+        popup = (
+            f"<b>{row.station}</b><br>"
+            f"时段：{period}<br>"
+            f"出发（借车）：{int(row.departures)} 次<br>"
+            f"到达（还车）：{int(row.arrivals)} 次<br>"
+            f"净流出：{net:+d} 次<br>"
+            "注：净流出是行程次数差额，不等于实时库存变化。"
+        )
+
+        folium.CircleMarker(
+            location=[float(row.lat), float(row.lon)],
+            radius=max(4, min(13, 4 + math.sqrt(total) / 8)),
+            color=color,
+            fill=True,
+            fill_color=color,
+            fill_opacity=0.78,
+            tooltip=tooltip,
+            popup=folium.Popup(popup, max_width=300)
+        ).add_to(layer)
+
+    # 把当前时段的站点圆点加入该时段图层
+    layer.add_to(dispatch_map)
+
+# 添加图层控制器，用户可以切换早高峰、日间、晚高峰等图层
+folium.LayerControl(collapsed=False).add_to(dispatch_map)
+
+# 输出最终交互地图网页
+dispatch_map.save("station_dispatch_interactive_map.html")
+~~~
+
+**综合地图的几个关键设计：**
+
+- `FeatureGroup`：把同一时段的站点放进一个图层，便于单独显示或隐藏。
+- `merge(..., on="station")`：按站点编号把流量统计表和经纬度表合并，否则程序只知道流量，不知道圆点应该画在哪里。
+- `net > 0`：红色，代表历史净流出；`net < 0`：蓝色，代表历史净流入；等于 0：灰色。
+- `total = departures + arrivals`：站点活动总量，决定圆点大小。
+- `tooltip`：鼠标移到圆点附近时显示简短信息。
+- `popup`：点击圆点后显示更完整的信息。
+- `LayerControl`：提供时段图层开关。
+
+**特别说明：** 项目原始脚本中曾配置 CARTO 等备用底图；为避免在线展示时出现底图加载异常，公开发布的综合地图调整为保留 OpenStreetMap。上面的综合地图示例按当前发布版的底图配置编写，重点展示数据合并、时段图层和站点标记的实现逻辑。
+
+#### C. Python 代码怎样变成可以访问的网址？
+
+地图生成和地图发布是两个不同步骤：
+
+~~~text
+Python 分析程序
+      ↓
+Folium 生成 HTML 文件
+      ↓
+将 HTML 文件上传到 GitHub 仓库
+      ↓
+GitHub Pages 发布网页
+      ↓
+浏览器通过网址打开交互地图
+~~~
+
+本项目的五张地图都是独立的 HTML 文件。GitHub Pages 负责把仓库中的网页文件发布到互联网上；它不负责重新计算 K-Means、DBSCAN 或站点流量。
+
+**汇报时可以这样解释：**
+
+“我们先用 Python 完成数据处理和聚类，再用 Folium 把站点经纬度、聚类标签和分时段流量指标绘制成地图。每个站点通过 CircleMarker 显示，颜色和大小由分析指标决定；点击站点可以查看详细数据。对于综合地图，我们还用 FeatureGroup 把不同时段分别组织成可切换图层。最后把生成的 HTML 文件放到 GitHub，通过 GitHub Pages 在线展示。”
+
+---
+
 ## 07｜两种聚类方法有什么互补作用？
 
 | 对比角度 | K-Means | DBSCAN |
