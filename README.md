@@ -36,6 +36,59 @@
 
 行程记录包含出发站点、到达站点、出发时间、到达时间等信息。通过整理行程记录，可以统计不同站点在不同时间段的出发次数和到达次数，并结合站点地理坐标开展空间分析。
 
+
+### 2.1 拿到原始数据后，第一步怎么处理？
+
+原始数据是一张“骑行明细表”，一行代表一趟骑行。分析时不能一开始就直接聚类，需要先读取数据、确认字段、检查缺失和异常，再根据任务整理成站点表或分时段统计表。
+
+**第一步：读取压缩包中的 CSV。** 以下是本项目实际采用的读取方式示例：
+
+~~~python
+import zipfile
+import pandas as pd
+
+zip_path = "metro-trips-2026-q3.zip"
+with zipfile.ZipFile(zip_path) as z:
+    csv_name = max(
+        [name for name in z.namelist() if name.lower().endswith(".csv")],
+        key=lambda name: z.getinfo(name).file_size
+    )
+    with z.open(csv_name) as f:
+        df = pd.read_csv(f, dtype={
+            "trip_id": "string",
+            "start_station": "string",
+            "end_station": "string"
+        })
+
+print(df.shape)       # 查看行数和列数
+print(df.head())      # 查看前几行
+print(df.columns)     # 查看字段名称
+~~~
+
+**代码解释：** zipfile 负责读取压缩包；pd.read_csv() 把 CSV 转换为 DataFrame；shape、head() 和 columns 用来检查数据规模和字段。读取后，一行仍然是一趟骑行，不是一座站点。
+
+**第二步：检查数据质量。** 主要检查字段是否齐全、站点名称和坐标是否缺失、经纬度是否落在洛杉矶的宽松范围内、行程编号是否重复，以及起止时间是否存在明显异常。下面是空间分析中坐标检查的典型写法：
+
+~~~python
+for col in ["start_lat", "start_lon", "end_lat", "end_lon"]:
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+
+# 分别检查出发、到达侧坐标缺失
+print(df[["start_lat", "start_lon", "end_lat", "end_lon"]].isna().sum())
+
+# 洛杉矶范围的宽松坐标筛查，不等同于官方服务区边界
+start_valid = df["start_lat"].between(32, 36) & df["start_lon"].between(-120, -116)
+end_valid = df["end_lat"].between(32, 36) & df["end_lon"].between(-120, -116)
+print("出发侧坐标范围内记录：", int(start_valid.sum()))
+print("到达侧坐标范围内记录：", int(end_valid.sum()))
+~~~
+
+**这里有一个重要原则：** 出发坐标缺失，只影响这条记录参与出发侧空间分析；到达坐标缺失，只影响到达侧空间分析。不能因为某一侧坐标缺失，就把整条骑行从所有时间统计中删除。本项目对可疑时间记录和候选重复模式先标记、核查，不凭一个可疑特征就随意删除。
+
+**第三步：根据任务生成不同的数据表。** 空间聚类需要“一行一个站点”的站点表；时间分析需要“站点 × 小时”或“站点 × 时段”的流量统计表。后面分别展示这两种整理方式。
+
+---
+
 **汇报时可以这样介绍：**  
 “我们使用的是 Metro Bike Share 官方公开的 2026 年第三季度行程数据，共有约 10.3 万条记录。我们先整理行程和站点信息，再从时间特征、空间分布和站点流量差异三个方面开展分析。”
 
@@ -102,6 +155,58 @@ DBSCAN 是一种基于密度的空间聚类方法。与 K-Means 不同，它不�
 DBSCAN 中的噪声点不代表无效站点或没有使用价值，只表示在当前参数设置下，它没有达到被划入某个密度簇的条件。
 
 ## 06｜潜在调度需求：从站点流量差异寻找线索
+### 6.1 从完整行程记录生成站点分时段统计表
+
+空间聚类回答站点“在哪里、如何集聚”；分时段流量统计则回答站点“什么时候有人借车、什么时候有人还车”。这里必须分别使用出发时间和到达时间，不能把一趟骑行的出发小时当成还车小时。
+
+~~~python
+df["start_dt"] = pd.to_datetime(df["start_time"], format="%m/%d/%Y %H:%M", errors="coerce")
+df["end_dt"] = pd.to_datetime(df["end_time"], format="%m/%d/%Y %H:%M", errors="coerce")
+
+# 出发事件：按出发站 + 出发小时统计
+dep = df.dropna(subset=["start_station", "start_dt"]).copy()
+dep["station"] = dep["start_station"].astype(str)
+dep["hour"] = dep["start_dt"].dt.hour
+departures = dep.groupby(["station", "hour"]).size().rename("departures")
+
+# 到达事件：按到达站 + 到达小时统计
+arr = df.dropna(subset=["end_station", "end_dt"]).copy()
+arr["station"] = arr["end_station"].astype(str)
+arr["hour"] = arr["end_dt"].dt.hour
+arrivals = arr.groupby(["station", "hour"]).size().rename("arrivals")
+
+# 合并两侧统计；没有出发或到达记录的组合补 0
+hourly = pd.concat([departures, arrivals], axis=1).fillna(0).reset_index()
+hourly[["departures", "arrivals"]] = hourly[["departures", "arrivals"]].astype(int)
+hourly["net_outflow"] = hourly["departures"] - hourly["arrivals"]
+~~~
+
+**代码解释：** pd.to_datetime() 将时间文本转换为日期时间；.dt.hour 提取小时；groupby(...).size() 统计每个站点每小时的事件次数；最后计算净流出。出发统计用 start_time，到达统计用 end_time，这是避免时间归属错误的关键。
+
+### 6.2 把小时进一步归并为早高峰、日间、晚高峰和其他时段
+
+~~~python
+def classify_period(hour):
+    if 7 <= hour <= 9:
+        return "早高峰 07:00-09:59"
+    if 10 <= hour <= 15:
+        return "日间 10:00-15:59"
+    if 16 <= hour <= 18:
+        return "晚高峰 16:00-18:59"
+    return "其他时段"
+
+dep["period"] = dep["hour"].map(classify_period)
+arr["period"] = arr["hour"].map(classify_period)
+dep_period = dep.groupby(["station", "period"]).size().rename("departures")
+arr_period = arr.groupby(["station", "period"]).size().rename("arrivals")
+period_flows = pd.concat([dep_period, arr_period], axis=1).fillna(0).reset_index()
+period_flows["net_outflow"] = period_flows["departures"] - period_flows["arrivals"]
+~~~
+
+这里的时段划分是本项目为分析方便采用的操作性定义，并非官方标准。正净流出提示历史出发次数较多，可作为潜在补车关注线索；负值提示历史到达次数较多，可关注车辆回流。它不是实时库存变化，也不能直接换算成实际调度车辆数。
+
+---
+
 
 仅知道站点在哪里、如何集聚，还不足以理解站点的运营特征。因此，本项目进一步比较站点在不同时段的出发次数和到达次数。
 
@@ -134,6 +239,28 @@ DBSCAN 中的噪声点不代表无效站点或没有使用价值，只表示在�
 净流出是历史行程次数的差额，并不等于某一时刻站点的实际车辆库存变化，也不能直接说明站点缺少多少辆车或需要调度多少辆车。实际调度还受到车辆库存、调度记录、车辆周转和运营规则等因素影响。
 
 因此，本项目使用“潜在调度需求”或“潜在调度关注线索”的表述，不将历史流量差额直接称为实际调度量。
+
+### 6.3 交互地图如何把统计结果显示出来？
+
+交互地图的核心逻辑是：把已经统计好的站点指标与站点坐标合并，再按净流出方向设置颜色、按活动总量设置圆点大小。下面是简化后的核心判断：
+
+~~~python
+net = int(row["departures"] - row["arrivals"])
+total_activity = int(row["departures"] + row["arrivals"])
+
+if net > 0:
+    color = "#dc2626"   # 红色：净流出
+elif net < 0:
+    color = "#2563eb"   # 蓝色：净流入
+else:
+    color = "#64748b"   # 灰色：接近平衡
+
+radius = max(4, min(13, 4 + total_activity ** 0.5 / 8))
+~~~
+
+实际地图还会把这些信息写入站点弹窗，显示站点编号、时段、出发次数、到达次数和净流出值。红蓝灰颜色表达的是历史行程次数差额，而不是实时车辆数量。
+
+---
 
 ## 07｜两种聚类方法有什么互补作用？
 
