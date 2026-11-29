@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>洛杉矶共享单车空间分析｜交互地图</title>
+<style>
+:root{color-scheme:light;--ink:#172b3a;--muted:#617181;--line:#dce5eb;--bg:#f4f7f9;--accent:#176b87}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);line-height:1.65}
+header{background:linear-gradient(125deg,#12394c,#176b87);color:#fff;padding:52px 22px 42px}
+.wrap{max-width:980px;margin:auto}h1{font-size:clamp(26px,4vw,38px);margin:0 0 12px}header p{max-width:760px;margin:0;color:#e4f1f5}
+main{padding:28px 20px 52px}.intro{color:var(--muted);margin:0 0 22px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:0 4px 16px #18394c0a;display:flex;flex-direction:column}
+.card h2{font-size:19px;margin:0 0 8px}.card p{color:var(--muted);font-size:14px;margin:0 0 18px;flex:1}
+a.link{display:inline-block;background:var(--accent);color:white;text-decoration:none;padding:9px 14px;border-radius:8px;font-weight:600;width:max-content}
+section.note{margin-top:26px;padding:18px 20px;background:#eaf1f4;border-radius:12px;color:#344b59;font-size:14px}
+footer{color:var(--muted);font-size:13px;padding:0 20px 32px}
+</style></head>
+<body>
+<header><div class="wrap"><h1>洛杉矶共享单车出行特征与站点空间聚类</h1><p>2026 年第三季度（Q3）Metro Bike Share 数据分析交互地图。通过地图查看出发站、到达站的空间分布、聚类结果，以及潜在调度需求线索。</p></div></header>
+<main class="wrap">
+<p class="intro">选择下方地图即可在浏览器中交互查看。可缩放地图、拖动视图，并点击站点查看地图中提供的属性信息。</p>
+<div class="grid">
+<article class="card"><h2>出发站点｜K-Means 聚类</h2><p>从整体空间划分角度观察出发站点分区，帮助概括不同区域的出发活动分布。</p><a class="link" href="origin_kmeans_map.html">打开交互地图</a></article>
+<article class="card"><h2>到达站点｜K-Means 聚类</h2><p>从整体空间划分角度观察到达站点分区，了解骑行行程的目的地空间分布。</p><a class="link" href="destination_kmeans_map.html">打开交互地图</a></article>
+<article class="card"><h2>出发站点｜DBSCAN 聚类</h2><p>识别地理位置上局部密集的出发站点群，并区分未归入密集簇的噪声站点。</p><a class="link" href="origin_dbscan_map.html">打开交互地图</a></article>
+<article class="card"><h2>到达站点｜DBSCAN 聚类</h2><p>识别地理位置上局部密集的到达站点群，辅助观察目的地站点的局部集聚与相对孤立情况。</p><a class="link" href="destination_dbscan_map.html">打开交互地图</a></article>
+<article class="card"><h2>站点潜在调度需求｜综合交互地图</h2><p>结合站点出发量、到达量及净流出等指标，辅助识别可能需要重点关注的站点。净流出是历史流量线索，不代表实时缺车数量。</p><a class="link" href="station_dispatch_interactive_map.html">打开综合地图</a></article>
+</div>
+<section class="note"><strong>研究口径说明</strong><br>本项目基于 2026 年 Q3 历史出行记录开展空间分析。K-Means 用于整体分区概括；DBSCAN 用于识别局部空间密集站点群。出发量反映历史借车活动，净流出（出发次数减到达次数）为潜在补车需求的分析线索，不能直接解释为实时库存变化、缺车数或实际调度量。地图及结论不应替代实时运营数据。</section>
+<section class="note"><strong>数据来源</strong><br>Metro Bike Share 官方数据页面：<a href="https://bikeshare.metro.net/about/data/">bikeshare.metro.net/about/data/</a>。地图由项目分析流程生成；底图及部分前端组件依赖其 HTML 文件中引用的公开 CDN 资源，使用时需保持网络连接。</section>
+</main><footer class="wrap">教育与研究展示用途｜独立地图展示仓库。分析代码、原始数据文件及论文材料仍保存在原私有仓库。</footer>
+</body></html>
