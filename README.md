@@ -115,6 +115,81 @@ K-Means 是一种常见的聚类方法。它根据站点的空间位置，将站
 - 如果从整体上概括站点空间分布，可以划分出怎样的区域？
 - 出发站点和到达站点的整体空间分区是否存在差异？
 
+### 4.1 从行程明细生成站点表
+
+聚类对象不是十万多条骑行记录，而是站点。因此，先按站点汇总：每个站点只保留一行，记录代表经纬度和出行次数。
+
+~~~python
+def station_table(data, side):
+    # 分别选择出发侧或到达侧字段
+    lat, lon, station = (
+        ("start_lat", "start_lon", "start_station")
+        if side == "start"
+        else ("end_lat", "end_lon", "end_station")
+    )
+    d = data[[station, lat, lon]].copy()
+    d[lat] = pd.to_numeric(d[lat], errors="coerce")
+    d[lon] = pd.to_numeric(d[lon], errors="coerce")
+    d = d.dropna(subset=[station, lat, lon])
+
+    # 洛杉矶宽松范围筛查，去掉明显异常坐标
+    d = d[d[lat].between(32, 36) & d[lon].between(-120, -116)]
+
+    # 同一站点合并为一行：坐标取中位数，trips 为出现次数
+    return d.groupby(station).agg(
+        lat=(lat, "median"),
+        lon=(lon, "median"),
+        trips=(station, "size")
+    ).reset_index()
+
+origin_stations = station_table(df, "start")
+destination_stations = station_table(df, "end")
+~~~
+
+**这段代码的意义：** groupby(station) 把同一站点的行程放在一起；median 取坐标中位数，减少轻微坐标抖动；size 统计站点出发或到达次数。出发站表与到达站表分别生成，不能混为一张表。
+
+### 4.2 K-Means 核心代码
+
+本项目将经纬度近似转换为洛杉矶局部范围内的米制坐标，再使用 K-Means。最终采用 K=2，站点出行量作为样本权重。
+
+~~~python
+import numpy as np
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+
+st = origin_stations.copy()  # 到达侧分析时换成 destination_stations
+
+# 将经纬度近似换算为米，便于计算局部空间距离
+lat0 = np.deg2rad(st.lat.mean())
+coords = np.column_stack((
+    st.lon.to_numpy() * 111320 * np.cos(lat0),
+    st.lat.to_numpy() * 111320
+))
+
+# 依次尝试 K=2 至 K=10，计算站点层面的轮廓系数
+scores = []
+for k in range(2, 11):
+    model = KMeans(n_clusters=k, random_state=42, n_init=20)
+    labels = model.fit_predict(coords, sample_weight=st.trips.to_numpy())
+    scores.append((k, silhouette_score(coords, labels)))
+
+# 最终模型：K=2，出行量作为样本权重
+km = KMeans(n_clusters=2, random_state=42, n_init=20)
+st["kmeans_cluster"] = km.fit_predict(
+    coords, sample_weight=st.trips.to_numpy()
+)
+~~~
+
+**逐行理解：**
+- coords：每个站点的空间坐标，模型根据坐标计算距离。
+- K=2：将站点划分为两个整体空间组别。
+- random_state=42：固定随机种子，方便重复运行。
+- n_init=20：尝试不同的初始聚类中心，降低初始位置带来的偶然性。
+- sample_weight=st.trips：出行量越大的站点，对聚类中心的影响越大。
+- fit_predict()：训练模型，并返回每个站点所属的类别编号。
+
+**参数口径提醒：** 本项目比较 K 值时使用站点层面的未加权轮廓系数；最终拟合使用站点出行量作为样本权重。经纬度转换是洛杉矶局部范围的近似换算，不是全球通用投影。
+
 **在线地图：**
 - [查看出发站点 K-Means 地图](./origin_kmeans_map.html)
 - [查看到达站点 K-Means 地图](./destination_kmeans_map.html)
@@ -146,6 +221,42 @@ DBSCAN 是一种基于密度的空间聚类方法。与 K-Means 不同，它不�
 4. **与出发、到达特征结合：** 分别观察出发站点和到达站点的密度簇，可以进一步比较借车和还车活动在空间上的集聚差异，为分析车辆流动不平衡提供线索。
 
 **需要说明的是：** DBSCAN 识别的是地理位置上的局部密度，不代表某个簇内站点的出行需求一定更高；噪声点也不代表无效站点、低使用量站点或不重要站点。是否需要优先维护或调度，还应结合出发量、到达量、净流出和实际运营信息判断。
+
+### 5.1 DBSCAN 核心代码
+
+DBSCAN 直接使用站点经纬度，但 Haversine 距离要求经纬度先转换为弧度。这里设置邻域半径为 1,000 米，最小样本数为 4 个站点（包含站点自身）。
+
+~~~python
+import numpy as np
+from sklearn.cluster import DBSCAN
+
+st = origin_stations.copy()  # 到达侧分析时换成 destination_stations
+
+# 经纬度转为弧度；顺序为纬度、经度
+radians = np.radians(st[["lat", "lon"]].to_numpy())
+
+db = DBSCAN(
+    eps=1000 / 6371000,  # 1,000 米换算为地球半径对应的弧度
+    min_samples=4,       # 至少 4 个站点，包含站点自身
+    metric="haversine"
+)
+st["dbscan_cluster"] = db.fit_predict(radians)
+
+# -1 表示噪声站点；其余编号代表密度簇
+cluster_count = len(set(st["dbscan_cluster"]) - {-1})
+noise_count = int((st["dbscan_cluster"] == -1).sum())
+print("密度簇数量：", cluster_count)
+print("噪声站点数量：", noise_count)
+~~~
+
+**逐行理解：**
+- np.radians()：角度制经纬度转弧度，Haversine 距离必须使用弧度。
+- eps：把 1,000 米除以地球平均半径约 6,371,000 米，得到弧度距离。
+- min_samples=4：指附近至少有 4 个站点（含自身），不是 4 次骑行。
+- metric="haversine"：使用球面距离计算站点间地理距离。
+- 标签 -1：当前参数下未达到密度簇条件的噪声站点，不代表无效站点。
+
+**本项目结果：** 出发站点和到达站点分别识别出 8 个密度簇、各有 41 个噪声站点。DBSCAN 不使用出行量作为聚类权重；出行量只在聚类完成后用于解释各簇的使用强度。
 
 **在线地图：**
 - [查看出发站点 DBSCAN 地图](./origin_dbscan_map.html)
