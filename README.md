@@ -173,8 +173,9 @@ for k in range(2, 11):
     labels = model.fit_predict(coords, sample_weight=st.trips.to_numpy())
     scores.append((k, silhouette_score(coords, labels)))
 
-# 最终模型：K=2，出行量作为样本权重
-km = KMeans(n_clusters=2, random_state=42, n_init=20)
+# 选择轮廓系数最高的 K；本项目出发侧和到达侧最终均选出 K=2
+best_k = max(scores, key=lambda item: item[1])[0]
+km = KMeans(n_clusters=best_k, random_state=42, n_init=20)
 st["kmeans_cluster"] = km.fit_predict(
     coords, sample_weight=st.trips.to_numpy()
 )
